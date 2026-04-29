@@ -4,13 +4,14 @@ import { sendToBackground } from "@plasmohq/messaging";
 import { useDocumentVisibility } from "ahooks";
 import type { IFuseOptions } from "fuse.js";
 import Fuse from "fuse.js";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { useSearchEngine } from "~hooks/useSearchEngine";
 import { useTheme } from "~hooks/useTheme";
 import { DEFAULT_OPTIONS, useUserOptions } from "~store/options";
+import type { BangShortcut, SearchResult, SearchEngineConfig } from "~type";
+import { generateSearchUrl } from "~utils/searchUtils";
 import { Key } from "../key";
-import type { BangShortcut, SearchResult } from "../type";
 import SearchInput from "./components/searchInput";
 import SearchList from "./components/searchList";
 
@@ -39,7 +40,9 @@ function Popup() {
   const [list, setList] = useState<SearchResult[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [bangMode, setBangMode] = useState<BangShortcut | null>(null);
+  const [searchEngineMode, setSearchEngineMode] = useState<SearchEngineConfig | null>(null);
   const [activeIndex, setActiveIndex] = useState<number>(0);
+  const [fuseScores, setFuseScores] = useState<Map<string, number>>(new Map());
 
   const inputRef = useRef<HTMLInputElement>(null);
   const isMoved = useRef(false);
@@ -64,11 +67,13 @@ function Popup() {
     const seenTitle = new Set<string>();
     const tabs: SearchResult[] = [];
     const others: SearchResult[] = [];
+    const scores = new Map<string, number>();
 
-    for (const { item } of searchResults) {
+    for (const { item, score } of searchResults) {
       const title = item.title || item.url;
       if (!seenTitle.has(title)) {
         seenTitle.add(title);
+        scores.set(item.id, score || 1);
         if (item.type === "tab") {
           tabs.push(item);
         } else {
@@ -77,9 +82,10 @@ function Popup() {
       }
     }
 
+    setFuseScores(scores);
+
     let newList = [...tabs, ...others];
 
-    // 如果处于 bang mode，在列表开头添加 bang 搜索项
     if (bangMode && keyword.trim()) {
       const bangSearchItem: SearchResult = {
         type: "bang-search",
@@ -91,6 +97,17 @@ function Popup() {
       newList = [bangSearchItem, ...newList];
     }
 
+    if (searchEngineMode && keyword.trim()) {
+      const engineSearchItem: SearchResult = {
+        type: "search",
+        id: `engine-search-${searchEngineMode.id}`,
+        title: `在 ${searchEngineMode.label} 中搜索 "${keyword}"`,
+        url: generateSearchUrl(searchEngineMode.searchUrl, keyword),
+        searchEngine: searchEngineMode,
+      };
+      newList = [engineSearchItem, ...newList];
+    }
+
     if (newList.length === 0 && keyword.trim()) {
       const searchItem = getSearchItem(keyword);
       newList.push(searchItem);
@@ -99,12 +116,25 @@ function Popup() {
     setList(newList);
   };
 
-  // -------- handler --------
+  const handleDirectSearch = (searchUrl: string) => {
+    sendToBackground({
+      name: "new-tab",
+      body: { url: searchUrl },
+    });
+    handleClose();
+  };
 
-  const handleDirectSearch = () => {
-    const searchUrl = bangMode
-      ? getBangSearchUrl(bangMode, searchQuery)
-      : getSearchUrl(searchQuery);
+  const handleDirectSearchWithEngine = () => {
+    let searchUrl: string;
+
+    if (bangMode) {
+      searchUrl = getBangSearchUrl(bangMode, searchQuery);
+    } else if (searchEngineMode) {
+      searchUrl = generateSearchUrl(searchEngineMode.searchUrl, searchQuery);
+    } else {
+      searchUrl = getSearchUrl(searchQuery);
+    }
+
     sendToBackground({
       name: "new-tab",
       body: { url: searchUrl },
@@ -141,10 +171,11 @@ function Popup() {
     setSearchQuery("");
     setActiveIndex(0);
     setBangMode(null);
+    setSearchEngineMode(null);
+    setFuseScores(new Map());
     isMoved.current = false;
   };
 
-  // 新增：加载所有数据并初始化搜索
   const loadAllData = useCallback(async () => {
     try {
       const { results, fuseIndex } = await sendToBackground({
@@ -164,7 +195,6 @@ function Popup() {
       }
     } catch (error) {
       console.error("Failed to load all data:", error);
-      // 如果加载失败，至少加载最近的标签页
       loadRecentTabs();
     }
   }, [loadRecentTabs]);
@@ -196,15 +226,18 @@ function Popup() {
   const handleOpenResult = (item?: SearchResult) => {
     const res = item || list[activeIndex];
 
-    // 如果选中的是 bang 搜索项，直接使用 bang 搜索
     if (res.type === "bang-search" && res.bangMode) {
       const searchUrl = getBangSearchUrl(res.bangMode, searchQuery);
       sendToBackground({
         name: "new-tab",
         body: { url: searchUrl },
       });
+    } else if (res.type === "search" && res.searchEngine) {
+      sendToBackground({
+        name: "new-tab",
+        body: { url: res.url },
+      });
     } else {
-      // 其他情况都按照原逻辑处理，直接跳转到对应的 tab
       sendToBackground({
         name: "open-result",
         body: res,
@@ -212,8 +245,6 @@ function Popup() {
     }
     handleClose();
   };
-
-  // -------- 快捷键 --------
 
   useHotkeys(Escape, handleClose, {
     enabled: open,
@@ -243,14 +274,13 @@ function Popup() {
     description: "打开选中结果",
   });
 
-  useHotkeys(`${Shift}+${Enter}`, handleDirectSearch, {
+  useHotkeys(`${Shift}+${Enter}`, handleDirectSearchWithEngine, {
     enabled: open,
     preventDefault: true,
     enableOnFormTags: true,
     description: "直接使用搜索引擎搜索关键词",
   });
 
-  // 可配置的快捷键处理
   useHotkeys(
     userOptions?.hotkey || DEFAULT_OPTIONS.hotkey,
     handleCtrlP,
@@ -289,8 +319,11 @@ function Popup() {
           ref={inputRef}
           value={searchQuery}
           bangMode={bangMode}
+          searchEngineMode={searchEngineMode}
           onKeyUp={handleKeyUp}
           onBangModeChange={setBangMode}
+          onSearchEngineModeChange={setSearchEngineMode}
+          onDirectSearch={handleDirectSearch}
           onChange={handleSearchQueryChange}
         />
         <SearchList
@@ -298,6 +331,9 @@ function Popup() {
           searchQuery={searchQuery}
           activeIndex={activeIndex}
           setActiveIndex={setActiveIndex}
+          fuseScores={fuseScores}
+          searchEngineMode={searchEngineMode}
+          onSearchEngineModeChange={setSearchEngineMode}
           onItemClick={handleOpenResult}
         />
       </div>

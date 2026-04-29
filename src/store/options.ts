@@ -2,7 +2,8 @@ import { Storage } from "@plasmohq/storage";
 import { useStorage } from "@plasmohq/storage/hook";
 import { merge } from "lodash-es";
 import { useMemo } from "react";
-import type { BangConfig } from "~type";
+import type { BangConfig, SearchEngineConfig, SortType } from "~type";
+import { BUILT_IN_SEARCH_ENGINES } from "~const";
 
 export const userOptionStorage = new Storage();
 
@@ -38,6 +39,10 @@ export const DEFAULT_OPTIONS: UserOptions = {
   appearance: "system",
   hotkey: "ctrl+p",
   bangConfig: DEFAULT_BANG_CONFIG,
+  customSearchEngines: [],
+  sortType: "relevance",
+  enableTabGrouping: true,
+  enableBatchClose: true,
 };
 
 export interface UserOptions {
@@ -49,6 +54,14 @@ export interface UserOptions {
   hotkey: string;
   /** Bang 配置 - 与表单字段一一对应 */
   bangConfig: BangConfig;
+  /** 自定义搜索引擎列表 */
+  customSearchEngines: SearchEngineConfig[];
+  /** 排序方式 */
+  sortType: SortType;
+  /** 是否启用标签页分组 */
+  enableTabGrouping: boolean;
+  /** 是否启用批量关闭 */
+  enableBatchClose: boolean;
 }
 
 export async function getUserOptions() {
@@ -69,4 +82,40 @@ export function useUserOptions() {
   return useMemo(() => {
     return merge({}, DEFAULT_OPTIONS, options);
   }, [options]);
+}
+
+/**
+ * 获取所有可用的搜索引擎（内置 + 自定义）
+ */
+export function useAllSearchEngines(): SearchEngineConfig[] {
+  const userOptions = useUserOptions();
+  
+  return useMemo(() => {
+    return [
+      ...BUILT_IN_SEARCH_ENGINES,
+      ...(userOptions.customSearchEngines || []),
+    ];
+  }, [userOptions.customSearchEngines]);
+}
+
+/**
+ * 根据前缀查找搜索引擎
+ */
+export function findSearchEngineByPrefix(
+  prefix: string,
+  engines: SearchEngineConfig[]
+): SearchEngineConfig | undefined {
+  return engines.find(
+    (engine) => engine.prefix?.toLowerCase() === prefix.toLowerCase()
+  );
+}
+
+/**
+ * 根据 ID 查找搜索引擎
+ */
+export function findSearchEngineById(
+  id: string,
+  engines: SearchEngineConfig[]
+): SearchEngineConfig | undefined {
+  return engines.find((engine) => engine.id === id);
 }

@@ -1,7 +1,13 @@
-import { forwardRef } from "react";
-import { NORMAL_KEYS, SEARCH_ENGINE_OPTIONS } from "~const";
-import { DEFAULT_BANG_SEARCH_URLS, useUserOptions } from "~store/options";
-import type { BangName, BangShortcut } from "~type";
+import { forwardRef, useMemo } from "react";
+import { NORMAL_KEYS } from "~const";
+import {
+  DEFAULT_BANG_SEARCH_URLS,
+  findSearchEngineByPrefix,
+  useAllSearchEngines,
+  useUserOptions,
+} from "~store/options";
+import type { BangName, BangShortcut, SearchEngineConfig } from "~type";
+import { extractSearchEnginePrefix, generateSearchUrl } from "~utils/searchUtils";
 import { t } from "~utils/i18n";
 import { Key } from "../../key";
 import HotkeyIcon from "./hotkeyIcon";
@@ -12,34 +18,63 @@ interface SearchInputProps {
   onKeyUp?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
   bangMode?: BangShortcut | null;
   onBangModeChange?: (bang: BangShortcut | null) => void;
+  searchEngineMode?: SearchEngineConfig | null;
+  onSearchEngineModeChange?: (engine: SearchEngineConfig | null) => void;
+  onDirectSearch?: (searchUrl: string) => void;
 }
 
 const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
   (props, ref) => {
-    const { value, onChange, onKeyUp, bangMode, onBangModeChange } = props;
+    const {
+      value,
+      onChange,
+      onKeyUp,
+      bangMode,
+      onBangModeChange,
+      searchEngineMode,
+      onSearchEngineModeChange,
+      onDirectSearch,
+    } = props;
 
     const userOptions = useUserOptions();
+    const allEngines = useAllSearchEngines();
+
+    const currentEngine = useMemo(() => {
+      if (searchEngineMode) {
+        return searchEngineMode;
+      }
+      return allEngines.find((e) => e.id === userOptions.searchEngine);
+    }, [searchEngineMode, userOptions.searchEngine, allEngines]);
 
     const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-      // 允许通过 onChange 更新值，但阻止事件冒泡
-      onChange(e.target.value);
+      const newValue = e.target.value;
+      onChange(newValue);
       e.stopPropagation();
+
+      if (!searchEngineMode && newValue.trim()) {
+        const { prefix, query } = extractSearchEnginePrefix(newValue);
+        if (prefix) {
+          const engine = findSearchEngineByPrefix(prefix, allEngines);
+          if (engine) {
+            onSearchEngineModeChange?.(engine);
+            onChange(query);
+            return;
+          }
+        }
+      }
     };
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
       const key = e.key.toLowerCase();
 
-      // 不要阻止 ctrl+p 事件冒泡
       if (e.ctrlKey && e.key.toLowerCase() === "p") {
         return;
       }
 
-      // 处理 Tab 键触发 bang 模式
-      if (e.key === "Tab" && !bangMode && value.trim()) {
+      if (e.key === "Tab" && !bangMode && value.trim() && !searchEngineMode) {
         e.preventDefault();
         const bangConfig = userOptions?.bangConfig || {};
 
-        // 查找匹配的关键词
         const matchedBangName = Object.keys(bangConfig).find(
           (bangName) => bangConfig[bangName as BangName] === value.trim(),
         ) as BangName | undefined;
@@ -56,10 +91,29 @@ const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
         }
       }
 
-      // 处理 Backspace 键退出 bang 模式
       if (e.key === "Backspace" && bangMode && value === "") {
         e.preventDefault();
         onBangModeChange?.(null);
+        return;
+      }
+
+      if (e.key === "Backspace" && searchEngineMode && value === "") {
+        e.preventDefault();
+        onSearchEngineModeChange?.(null);
+        return;
+      }
+
+      if (e.key === "Enter" && (bangMode || searchEngineMode) && value.trim()) {
+        e.preventDefault();
+        let searchUrl: string;
+        if (bangMode) {
+          searchUrl = bangMode.searchUrl.replace("{query}", encodeURIComponent(value));
+        } else if (searchEngineMode) {
+          searchUrl = generateSearchUrl(searchEngineMode.searchUrl, value);
+        } else {
+          return;
+        }
+        onDirectSearch?.(searchUrl);
         return;
       }
 
@@ -106,15 +160,26 @@ const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
       e.stopPropagation();
     };
 
-    const searchEngineName = SEARCH_ENGINE_OPTIONS.find(
-      (item) => item.value === userOptions?.searchEngine,
-    )?.label;
+    const getPlaceholder = () => {
+      if (bangMode) {
+        return t("bangSearchPlaceholder", { name: bangMode.name });
+      }
+      if (searchEngineMode) {
+        return t("searchEnginePlaceholder", { name: searchEngineMode.label });
+      }
+      return t("searchPlaceholder");
+    };
 
     return (
       <div className="flex items-center gap-3 w-full px-2">
         {bangMode && (
           <div className="rounded-2xl bg-cyan-500 px-3 py-2 text-sm font-semibold text-white shadow-xl shadow-cyan-500/50">
             {bangMode.name}
+          </div>
+        )}
+        {searchEngineMode && !bangMode && (
+          <div className="rounded-2xl bg-blue-500 px-3 py-2 text-sm font-semibold text-white shadow-xl shadow-blue-500/50">
+            {searchEngineMode.label}
           </div>
         )}
         <input
@@ -131,14 +196,10 @@ const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onKeyPress={handleKeyPress}
-          placeholder={
-            bangMode
-              ? t("bangSearchPlaceholder", { name: bangMode.name })
-              : t("searchPlaceholder")
-          }
+          placeholder={getPlaceholder()}
         />
         <div className="flex items-center text-gray-400 dark:text-gray-500 gap-2">
-          <span>{searchEngineName}</span>
+          <span>{currentEngine?.label || "Search"}</span>
           <HotkeyIcon keys={[Key.Shift, Key.Enter]} />
         </div>
       </div>
