@@ -1,10 +1,11 @@
 import baiduFavicon from "data-base64:/assets/baidu.ico";
 import bingFavicon from "data-base64:/assets/bing.ico";
 import googleFavicon from "data-base64:/assets/google.ico";
-import { useCallback } from "react";
-import type { UserOptions } from "~store/options";
-import { useUserOptions } from "~store/options";
-import type { SearchResult } from "~type";
+import { useCallback, useMemo } from "react";
+import { BUILT_IN_SEARCH_ENGINES } from "~const";
+import { useAllSearchEngines, useUserOptions } from "~store/options";
+import type { SearchEngineConfig, SearchResult } from "~type";
+import { generateSearchUrl } from "~utils/searchUtils";
 
 /**
  * 搜索引擎相关配置
@@ -12,24 +13,27 @@ import type { SearchResult } from "~type";
  */
 export function useSearchEngine() {
   const userOptions = useUserOptions();
+  const allEngines = useAllSearchEngines();
 
-  const searchEngine: UserOptions["searchEngine"] = userOptions?.searchEngine;
+  const currentEngineId = userOptions?.searchEngine;
 
-  const getSearchUrl = (keyword: string) => {
-    switch (searchEngine) {
-      case "google":
-        return `https://www.google.com/search?q=${encodeURIComponent(keyword)}`;
-      case "bing":
-        return `https://www.bing.com/search?q=${encodeURIComponent(keyword)}`;
-      case "baidu":
-        return `https://www.baidu.com/s?wd=${encodeURIComponent(keyword)}`;
-      default:
-        return `https://www.google.com/search?q=${encodeURIComponent(keyword)}`;
-    }
-  };
+  const currentEngine = useMemo(() => {
+    return (
+      allEngines.find((e) => e.id === currentEngineId) ||
+      BUILT_IN_SEARCH_ENGINES[0]
+    );
+  }, [allEngines, currentEngineId]);
 
-  const getSearchFavicon = () => {
-    switch (searchEngine) {
+  const getSearchUrl = useCallback(
+    (keyword: string, engine?: SearchEngineConfig) => {
+      const targetEngine = engine || currentEngine;
+      return generateSearchUrl(targetEngine.searchUrl, keyword);
+    },
+    [currentEngine]
+  );
+
+  const getSearchFavicon = useCallback(() => {
+    switch (currentEngineId) {
       case "google":
         return googleFavicon;
       case "bing":
@@ -39,26 +43,34 @@ export function useSearchEngine() {
       default:
         return googleFavicon;
     }
-  };
+  }, [currentEngineId]);
 
   const upFirstLetter = (keyword?: string) => {
     return keyword?.charAt(0).toUpperCase() + keyword?.slice(1);
   };
 
-  const getSearchItem = (keyword: string): SearchResult => {
-    return {
-      id: "search",
-      title: `在 ${upFirstLetter(searchEngine)} 中搜索 "${keyword}"`,
-      url: getSearchUrl(keyword),
-      favicon: getSearchFavicon(),
-      type: "search",
-      titlePinyin: "",
-      titlePinyinInitials: "",
-    };
-  };
+  const getSearchItem = useCallback(
+    (keyword: string, engine?: SearchEngineConfig): SearchResult => {
+      const targetEngine = engine || currentEngine;
+
+      return {
+        id: `search-${targetEngine.id}`,
+        title: `在 ${targetEngine.label} 中搜索 "${keyword}"`,
+        url: getSearchUrl(keyword, targetEngine),
+        favicon: getSearchFavicon(),
+        type: "search",
+        titlePinyin: "",
+        titlePinyinInitials: "",
+        searchEngine: targetEngine,
+      };
+    },
+    [currentEngine, getSearchUrl, getSearchFavicon]
+  );
 
   return {
-    getSearchUrl: useCallback(getSearchUrl, []),
-    getSearchItem: useCallback(getSearchItem, []),
+    getSearchUrl: useCallback(getSearchUrl, [getSearchUrl]),
+    getSearchItem: useCallback(getSearchItem, [getSearchItem]),
+    currentEngine,
+    allEngines,
   };
 }

@@ -174,5 +174,125 @@
   "bangSearchPlaceholder": {
     "message": "在 {name} 中搜索...",
     "description": "Bang 模式搜索占位符"
+  },
+  "searchEnginePlaceholder": {
+    "message": "在 {name} 中搜索...",
+    "description": "搜索引擎模式搜索占位符"
+  },
+  "searchEngineModeActive": {
+    "message": "前缀模式已激活",
+    "description": "搜索引擎模式激活提示"
+  },
+  "closeTab": {
+    "message": "关闭标签页",
+    "description": "关闭标签页按钮提示"
+  },
+  "closeTabSuccess": {
+    "message": "标签页已关闭",
+    "description": "关闭标签页成功提示"
+  },
+  "closeTabFailed": {
+    "message": "关闭标签页失败",
+    "description": "关闭标签页失败提示"
+  },
+  "closeSelectedTabs": {
+    "message": "关闭已选中的 {count} 个标签页",
+    "description": "批量关闭标签页按钮文本"
+  },
+  "confirmBatchClose": {
+    "message": "确认批量关闭",
+    "description": "批量关闭确认弹窗标题"
+  },
+  "confirmBatchCloseMessage": {
+    "message": "确定要关闭选中的 {count} 个标签页吗？此操作不可撤销。",
+    "description": "批量关闭确认弹窗消息"
+  },
+  "confirm": {
+    "message": "确认",
+    "description": "确认按钮文本"
+  },
+  "cancel": {
+    "message": "取消",
+    "description": "取消按钮文本"
+  },
+  "batchCloseSuccess": {
+    "message": "已成功关闭 {count} 个标签页",
+    "description": "批量关闭成功提示"
+  },
+  "batchCloseFailed": {
+    "message": "批量关闭标签页失败",
+    "description": "批量关闭失败提示"
+  },
+  "sortByRelevance": {
+    "message": "匹配度优先",
+    "description": "按匹配度排序选项"
+  },
+  "sortByLastAccessed": {
+    "message": "最近访问优先",
+    "description": "按最近访问排序选项"
+  },
+  "sortByOpenTime": {
+    "message": "标签打开时间",
+    "description": "按标签打开时间排序选项"
+  },
+  "sortOrder": {
+    "message": "排序方式",
+    "description": "排序方式配置标签"
+  },
+  "enableTabGrouping": {
+    "message": "启用标签页分组",
+    "description": "启用标签页分组配置标签"
+  },
+  "enableBatchClose": {
+    "message": "启用批量关闭",
+    "description": "启用批量关闭配置标签"
+  },
+  "customSearchEngines": {
+    "message": "自定义搜索引擎",
+    "description": "自定义搜索引擎配置标题"
+  },
+  "addSearchEngine": {
+    "message": "添加搜索引擎",
+    "description": "添加搜索引擎按钮文本"
+  },
+  "editSearchEngine": {
+    "message": "编辑搜索引擎",
+    "description": "编辑搜索引擎按钮文本"
+  },
+  "deleteSearchEngine": {
+    "message": "删除搜索引擎",
+    "description": "删除搜索引擎按钮文本"
+  },
+  "searchEngineName": {
+    "message": "名称",
+    "description": "搜索引擎名称标签"
+  },
+  "searchEngineLabel": {
+    "message": "显示名称",
+    "description": "搜索引擎显示名称标签"
+  },
+  "searchEnginePrefix": {
+    "message": "前缀",
+    "description": "搜索引擎前缀标签（用于快速切换）"
+  },
+  "searchEngineUrl": {
+    "message": "搜索 URL",
+    "description": "搜索引擎 URL 标签"
+  },
+  "searchEngineUrlHint": {
+    "message": "使用 {query} 作为搜索关键词占位符，例如：https://www.example.com/search?q={query}",
+    "description": "搜索引擎 URL 提示"
+  },
+  "hotkeyConflictWarning": {
+    "message": "快捷键冲突",
+    "description": "快捷键冲突警告标题"
+  },
+  "hotkeyConflictMessage": {
+    "message": "该快捷键可能与系统或浏览器快捷键冲突：{conflict}",
+    "description": "快捷键冲突警告消息"
+  },
+  "advancedConfig": {
+    "message": "高级配置",
+    "description": "高级配置标题"
   }
 }
