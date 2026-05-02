@@ -1,70 +1,123 @@
-// 监听扩展更新事件
+import {
+  logDebug,
+  logError,
+  logInfo,
+  logWarn,
+  formatError,
+} from "~utils/logger";
+
+let isConnectionActive = false;
+
 chrome.runtime.onInstalled.addListener((details) => {
+  logInfo(`[Background] Extension ${details.reason}: ${details.previousVersion || "new install"}`);
+
   if (details.reason === "update") {
-    console.log("Extension updated, cleaning up old content scripts...");
+    logInfo(`[Background] Extension updated, cleaning up old content scripts...`);
     cleanupOldContentScripts();
   }
 });
 
-// 清理旧的 content scripts
+chrome.runtime.onStartup.addListener(() => {
+  logInfo(`[Background] Extension starting up`);
+});
+
 async function cleanupOldContentScripts() {
   try {
-    // 获取所有标签页
-    const tabs = await chrome.tabs.query({});
+    logDebug(`[Background] Starting cleanup of old content scripts`);
 
-    // 向所有标签页发送清理消息
+    const tabs = await chrome.tabs.query({});
+    logDebug(`[Background] Found ${tabs.length} tabs to check`);
+
     const cleanupPromises = tabs.map((tab) => {
       if (tab.id) {
+        logDebug(`[Background] Sending cleanup message to tab ${tab.id}`);
         return chrome.tabs
           .sendMessage(tab.id, {
             type: "CLEANUP_OLD_CONTENT_SCRIPT",
           })
-          .catch(() => {
-            // 忽略无法发送消息的标签页（可能是无效的扩展上下文）
+          .then((response) => {
+            logDebug(`[Background] Tab ${tab.id} responded to cleanup:`, response);
+          })
+          .catch((error) => {
+            logWarn(
+              `[Background] Failed to send cleanup message to tab ${tab.id} (may be expected):`,
+              error?.message || String(error)
+            );
           });
       }
       return Promise.resolve();
     });
 
     await Promise.allSettled(cleanupPromises);
-    console.log("Old content scripts cleanup completed");
+    logInfo(`[Background] Old content scripts cleanup completed`);
   } catch (error) {
-    console.error("Error cleaning up old content scripts:", error);
+    logError(`[Background] Error cleaning up old content scripts:`, formatError(error));
   }
 }
 
-// 监听来自 content script 的重新注入请求
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  logDebug(`[Background] Received message:`, { type: message.type, senderTab: sender.tab?.id });
+
   if (message.type === "REINJECT_CONTENT_SCRIPT" && sender.tab?.id) {
+    logInfo(`[Background] Reinject request received for tab ${sender.tab.id}`);
     reinjectContentScript(sender.tab.id);
     sendResponse({ success: true });
   }
+
+  return true;
 });
 
-// 重新注入 content script
 async function reinjectContentScript(tabId: number) {
+  logInfo(`[Background] Requesting content script reinjection for tab ${tabId}`);
+
   try {
-    // 对于 Plasmo 框架，我们只需要通知页面重新加载 content script
-    // 实际的注入由 Plasmo 的构建系统处理
     await chrome.tabs
       .sendMessage(tabId, {
         type: "REINJECT_CONTENT_SCRIPT",
       })
-      .catch(() => {
-        // 如果发送消息失败，说明页面可能没有 content script
-        // 这种情况下，我们不需要做任何操作，因为 Plasmo 会自动处理
+      .then((response) => {
+        logDebug(`[Background] Tab ${tabId} responded to reinject request:`, response);
+      })
+      .catch((error) => {
+        logWarn(
+          `[Background] Failed to send reinject message to tab ${tabId} (may be expected):`,
+          error?.message || String(error)
+        );
       });
 
-    console.log(`Content script reinjection requested for tab ${tabId}`);
+    logInfo(`[Background] Content script reinjection requested for tab ${tabId}`);
   } catch (error) {
-    console.error(
-      `Error requesting content script reinjection for tab ${tabId}:`,
-      error,
+    logError(
+      `[Background] Error requesting content script reinjection for tab ${tabId}:`,
+      formatError(error)
     );
   }
 }
 
-chrome.runtime.connect().onDisconnect.addListener(() => {
-  console.log("onDisconnect");
-  // 保持连接监听器
-});
+function setupErrorHandling() {
+  logInfo(`[Background] Setting up error handling for Service Worker`);
+
+  self.addEventListener("unhandledrejection", (event: any) => {
+    logError(
+      `[Background] Unhandled promise rejection in Service Worker:`,
+      formatError(event.reason)
+    );
+  });
+
+  self.addEventListener("error", (event: any) => {
+    logError(
+      `[Background] Unhandled error in Service Worker:`,
+      `${event.message} at ${event.filename}:${event.lineno}:${event.colno}`
+    );
+  });
+}
+
+function initialize() {
+  logInfo(`[Background] Initializing background service worker`);
+
+  setupErrorHandling();
+
+  logInfo(`[Background] Background service worker initialized successfully`);
+}
+
+initialize();

@@ -1,6 +1,7 @@
 import type { PlasmoMessaging } from "@plasmohq/messaging";
 import Fuse from "fuse.js";
 import pinyin from "pinyin";
+import { wrapMessageHandler, logDebug, logError, formatError, logInfo, logWarn } from "~utils/logger";
 
 export interface RequestBody {
   forceRefresh?: boolean;
@@ -20,39 +21,36 @@ export interface SearchResult {
   titlePinyinInitials?: string;
 }
 
-// Fuse.js 索引序列化后的类型
 type FuseIndexJSON = ReturnType<
   ReturnType<typeof Fuse.createIndex<SearchResult>>["toJSON"]
 >;
 
 export interface ResponseBody {
   results: SearchResult[];
-  fuseIndex?: FuseIndexJSON; // 预生成的 Fuse.js 索引
+  fuseIndex?: FuseIndexJSON;
   fromCache: boolean;
+  error?: string;
 }
 
-// 缓存相关
 interface CacheData {
   results: SearchResult[];
-  fuseIndex: FuseIndexJSON; // Fuse.js 预生成的索引
+  fuseIndex: FuseIndexJSON;
   timestamp: number;
   tabsHash: string;
 }
 
 let cache: CacheData | null = null;
-const CACHE_DURATION = 30 * 1000; // 30秒缓存
-const CACHE_DURATION_TABS_ONLY = 5 * 1000; // tabs变化频繁，5秒缓存
+const CACHE_DURATION = 30 * 1000;
+const CACHE_DURATION_TABS_ONLY = 5 * 1000;
 
-/**
- * 添加拼音支持
- */
 function addPinyinSupport(items: SearchResult[]): SearchResult[] {
-  return items.map((item) => {
+  logDebug(`[addPinyinSupport] Processing ${items.length} items`);
+
+  const results = items.map((item) => {
     const title = item.title || "";
     if (!title) return item;
 
     try {
-      // 生成标题的拼音
       const titlePinyin = pinyin(title, {
         style: pinyin.STYLE_NORMAL,
         heteronym: false,
@@ -60,7 +58,6 @@ function addPinyinSupport(items: SearchResult[]): SearchResult[] {
         .flat()
         .join("");
 
-      // 生成标题的拼音首字母
       const titlePinyinInitials = pinyin(title, {
         style: pinyin.STYLE_FIRST_LETTER,
         heteronym: false,
@@ -73,58 +70,75 @@ function addPinyinSupport(items: SearchResult[]): SearchResult[] {
         titlePinyin,
         titlePinyinInitials,
       };
-    } catch {
+    } catch (error) {
+      logWarn(`[addPinyinSupport] Failed to process title: "${title}"`, formatError(error));
       return item;
     }
   });
+
+  logDebug(`[addPinyinSupport] Completed processing ${results.length} items`);
+  return results;
 }
 
-/**
- * 排除零宽度字符
- */
 function formatTitle(title: string) {
   return title.replaceAll(/\p{Cf}/gu, "");
 }
 
-/**
- * 处理书签数据
- */
 function formatBookmark(
   bookmarks: chrome.bookmarks.BookmarkTreeNode[],
 ): SearchResult[] {
-  return bookmarks
+  logDebug(`[formatBookmark] Processing ${bookmarks.length} bookmarks`);
+
+  const results = bookmarks
     .filter((bookmark) => bookmark.url)
     .map((bookmark) => ({
-      type: "bookmark",
+      type: "bookmark" as const,
       id: bookmark.id,
       title: formatTitle(bookmark.title) || "",
       url: bookmark.url || "",
       dateAdded: bookmark.dateAdded,
     }));
+
+  logDebug(`[formatBookmark] Formatted ${results.length} bookmark items`);
+  return results;
 }
 
-/**
- * 处理历史记录数据
- */
 function formatHistory(history: chrome.history.HistoryItem[]): SearchResult[] {
-  return history.map((item) => ({
-    type: "history",
+  logDebug(`[formatHistory] Processing ${history.length} history items`);
+
+  const results = history.map((item) => ({
+    type: "history" as const,
     id: item.id || "",
     title: formatTitle(item.title) || "",
     url: item.url || "",
     lastVisitTime: item.lastVisitTime,
   }));
+
+  logDebug(`[formatHistory] Formatted ${results.length} history items`);
+  return results;
 }
 
-/**
- * 处理 Tab 数据
- */
+function isSpecialUrl(url: string | undefined): boolean {
+  if (!url) return true;
+  const lowerUrl = url.toLowerCase();
+  return (
+    lowerUrl.startsWith("chrome://") ||
+    lowerUrl.startsWith("chrome-extension://") ||
+    lowerUrl.startsWith("edge://") ||
+    lowerUrl.startsWith("about:") ||
+    lowerUrl.startsWith("data:") ||
+    lowerUrl.startsWith("javascript:")
+  );
+}
+
 function formatTab(allTabs: chrome.tabs.Tab[]): SearchResult[] {
+  logDebug(`[formatTab] Processing ${allTabs.length} tabs`);
+
   const currentTabId = allTabs[0]?.id;
-  return allTabs
-    .filter((tab) => tab.id !== currentTabId)
+  const results = allTabs
+    .filter((tab) => tab.id !== currentTabId && !isSpecialUrl(tab.url))
     .map((tab) => ({
-      type: "tab",
+      type: "tab" as const,
       id: tab.id?.toString() || "",
       title: formatTitle(tab.title) || "",
       url: tab.url || "",
@@ -133,67 +147,96 @@ function formatTab(allTabs: chrome.tabs.Tab[]): SearchResult[] {
         Date.now(),
       favicon: tab.favIconUrl,
     }));
+
+  logDebug(`[formatTab] Formatted ${results.length} tab items (excluded current tab and special URLs)`);
+  return results;
 }
 
-/**
- * 获取所有书签
- */
 async function getAllBookmarks(): Promise<chrome.bookmarks.BookmarkTreeNode[]> {
-  const tree = await chrome.bookmarks.getTree();
-  const bookmarks: chrome.bookmarks.BookmarkTreeNode[] = [];
+  logDebug(`[getAllBookmarks] Fetching all bookmarks`);
 
-  const traverse = (nodes: chrome.bookmarks.BookmarkTreeNode[]) => {
-    for (const node of nodes) {
-      if (node.url) {
-        bookmarks.push(node);
-      }
-      if (node.children) {
-        traverse(node.children);
-      }
-    }
-  };
+  try {
+    const tree = await chrome.bookmarks.getTree();
+    const bookmarks: chrome.bookmarks.BookmarkTreeNode[] = [];
 
-  traverse(tree);
-  return bookmarks;
+    const traverse = (nodes: chrome.bookmarks.BookmarkTreeNode[]) => {
+      for (const node of nodes) {
+        if (node.url) {
+          bookmarks.push(node);
+        }
+        if (node.children) {
+          traverse(node.children);
+        }
+      }
+    };
+
+    traverse(tree);
+    logDebug(`[getAllBookmarks] Found ${bookmarks.length} bookmarks`);
+    return bookmarks;
+  } catch (error) {
+    logError(`[getAllBookmarks] Failed:`, formatError(error));
+    throw error;
+  }
 }
 
-/**
- * 获取所有 Tabs
- */
 async function getAllTabs(): Promise<chrome.tabs.Tab[]> {
-  return chrome.tabs.query({ active: true, currentWindow: true });
+  logDebug(`[getAllTabs] Fetching current window tabs`);
+
+  try {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    logDebug(`[getAllTabs] Found ${tabs.length} tabs`);
+    return tabs;
+  } catch (error) {
+    logError(`[getAllTabs] Failed:`, formatError(error));
+    throw error;
+  }
 }
 
-/**
- * 获取所有历史记录
- */
 async function getAllHistory(): Promise<chrome.history.HistoryItem[]> {
-  return chrome.history.search({
-    text: "",
-    maxResults: 1000,
-    startTime: 0,
-  });
+  logDebug(`[getAllHistory] Fetching history (max 1000 items)`);
+
+  try {
+    const history = await chrome.history.search({
+      text: "",
+      maxResults: 1000,
+      startTime: 0,
+    });
+    logDebug(`[getAllHistory] Found ${history.length} history items`);
+    return history;
+  } catch (error) {
+    logError(`[getAllHistory] Failed:`, formatError(error));
+    throw error;
+  }
 }
 
-// 生成tabs的简单hash用于检测变化
 function generateTabsHash(tabs: chrome.tabs.Tab[]): string {
-  return tabs
+  const hash = tabs
     .map((tab) => `${tab.id}-${tab.title}-${tab.url}`)
     .join("|")
-    .slice(0, 100); // 截断以提高性能
+    .slice(0, 100);
+
+  logDebug(`[generateTabsHash] Generated hash for ${tabs.length} tabs`);
+  return hash;
 }
 
-// 检查缓存是否有效
 function isCacheValid(tabsHash: string, forceRefresh: boolean): boolean {
-  if (forceRefresh || !cache) return false;
+  if (forceRefresh || !cache) {
+    logDebug(`[isCacheValid] Cache invalid: forceRefresh=${forceRefresh}, hasCache=${!!cache}`);
+    return false;
+  }
 
   const now = Date.now();
-  const isTimeValid = now - cache.timestamp < CACHE_DURATION;
+  const cacheAge = now - cache.timestamp;
+  const isTimeValid = cacheAge < CACHE_DURATION;
   const isTabsValid = cache.tabsHash === tabsHash;
+  const isShortTermValid = cacheAge < CACHE_DURATION_TABS_ONLY && isTabsValid;
 
-  // 如果tabs变化了，但时间还在短期缓存内，也认为有效（减少频繁刷新）
-  const isShortTermValid =
-    now - cache.timestamp < CACHE_DURATION_TABS_ONLY && isTabsValid;
+  logDebug(`[isCacheValid] Cache check:`, {
+    cacheAge: `${cacheAge}ms`,
+    isTimeValid,
+    isTabsValid,
+    isShortTermValid,
+  });
 
   return isTimeValid && (isTabsValid || isShortTermValid);
 }
@@ -201,16 +244,17 @@ function isCacheValid(tabsHash: string, forceRefresh: boolean): boolean {
 const handler: PlasmoMessaging.MessageHandler<
   RequestBody,
   ResponseBody
-> = async (req, res) => {
+> = wrapMessageHandler(async (req, res) => {
   const { forceRefresh = false } = req.body;
 
+  logInfo(`[get-all] Request received, forceRefresh=${forceRefresh}`);
+
   try {
-    // 获取当前窗口的所有tabs（用于hash检测）
     const allTabs = await chrome.tabs.query({ currentWindow: true });
     const tabsHash = generateTabsHash(allTabs);
 
-    // 检查缓存
     if (isCacheValid(tabsHash, forceRefresh) && cache) {
+      logInfo(`[get-all] Returning cached data (${cache.results.length} items)`);
       res.send({
         results: cache.results,
         fuseIndex: cache.fuseIndex,
@@ -219,11 +263,21 @@ const handler: PlasmoMessaging.MessageHandler<
       return;
     }
 
+    logDebug(`[get-all] Fetching fresh data...`);
+
+    const fetchStartTime = Date.now();
     const [currentTab, history, bookmarks] = await Promise.all([
       getAllTabs(),
       getAllHistory(),
       getAllBookmarks(),
     ]);
+    const fetchDuration = Date.now() - fetchStartTime;
+
+    logDebug(`[get-all] Data fetched in ${fetchDuration}ms:`, {
+      tabs: currentTab.length,
+      history: history.length,
+      bookmarks: bookmarks.length,
+    });
 
     const allResults = [
       ...formatTab(currentTab),
@@ -231,25 +285,32 @@ const handler: PlasmoMessaging.MessageHandler<
       ...formatBookmark(bookmarks),
     ];
 
-    // 添加拼音支持
-    const resultsWithPinyin = addPinyinSupport(allResults);
+    logDebug(`[get-all] Total results before pinyin: ${allResults.length}`);
 
-    // 预生成 Fuse.js 索引以加速搜索
+    const pinyinStartTime = Date.now();
+    const resultsWithPinyin = addPinyinSupport(allResults);
+    const pinyinDuration = Date.now() - pinyinStartTime;
+    logDebug(`[get-all] Pinyin processing took ${pinyinDuration}ms`);
+
     const fuseOptions = {
       includeScore: true,
       threshold: 0.3,
       keys: ["title", "url", "titlePinyin", "titlePinyinInitials"],
     };
 
+    const indexStartTime = Date.now();
     const fuseIndex = Fuse.createIndex(fuseOptions.keys, resultsWithPinyin);
+    const indexDuration = Date.now() - indexStartTime;
+    logDebug(`[get-all] Fuse index created in ${indexDuration}ms`);
 
-    // 更新缓存
     cache = {
       results: resultsWithPinyin,
-      fuseIndex: fuseIndex.toJSON(), // 序列化索引以便传输
+      fuseIndex: fuseIndex.toJSON(),
       timestamp: Date.now(),
       tabsHash,
     };
+
+    logInfo(`[get-all] Request completed: ${resultsWithPinyin.length} items, total time: ${Date.now() - fetchStartTime}ms`);
 
     res.send({
       results: resultsWithPinyin,
@@ -257,12 +318,25 @@ const handler: PlasmoMessaging.MessageHandler<
       fromCache: false,
     });
   } catch (error) {
-    console.error("Error in get-all handler:", error);
-    res.send({
-      results: [],
-      fromCache: false,
-    });
+    const errorStr = formatError(error);
+    logError(`[get-all] Request failed:`, errorStr);
+
+    if (cache) {
+      logWarn(`[get-all] Falling back to cached data`);
+      res.send({
+        results: cache.results,
+        fuseIndex: cache.fuseIndex,
+        fromCache: true,
+      });
+    } else {
+      logError(`[get-all] No cache available, returning empty results`);
+      res.send({
+        results: [],
+        fromCache: false,
+        error: errorStr,
+      });
+    }
   }
-};
+}, "get-all");
 
 export default handler;

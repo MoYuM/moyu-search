@@ -6,7 +6,6 @@ import Clock from "react:/assets/clock.svg";
 import Search from "react:/assets/search.svg";
 import X from "react:/assets/x.svg";
 import { useControllableValue } from "ahooks";
-import { sendToBackground } from "@plasmohq/messaging";
 import { Checkbox, Modal, message } from "antd";
 import clsx from "clsx";
 import type { ComponentType, FC, SVGProps } from "react";
@@ -14,6 +13,13 @@ import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import type { SearchResult, TabGroup, SearchEngineConfig } from "~type";
 import { useUserOptions } from "~store/options";
 import { groupTabsByDomain, sortSearchResults } from "~utils/searchUtils";
+import {
+  safeSendToBackground,
+  logDebug,
+  logError,
+  logInfo,
+  formatError,
+} from "~utils/logger";
 import { t } from "~utils/i18n";
 import FaviconImg from "./faviconImg";
 
@@ -264,15 +270,20 @@ const SearchList: FC<SearchListProps> = (props) => {
   }, [searchQuery, setActiveIndex]);
 
   const handleCloseTab = useCallback(async (tabId: number) => {
-    try {
-      await sendToBackground({
-        name: "close-tab",
-        body: { tabId },
-      });
+    logInfo(`[SearchList] Closing tab: id=${tabId}`);
+
+    const result = await safeSendToBackground({
+      name: "close-tab",
+      body: { tabId },
+      maxRetries: 2,
+    });
+
+    if (result.success) {
+      logDebug(`[SearchList] Tab ${tabId} closed successfully`);
       message.success(t("closeTabSuccess"));
-    } catch (error) {
+    } else {
+      logError(`[SearchList] Failed to close tab ${tabId}:`, result.error);
       message.error(t("closeTabFailed"));
-      console.error("Failed to close tab:", error);
     }
   }, []);
 
@@ -322,6 +333,7 @@ const SearchList: FC<SearchListProps> = (props) => {
 
   const handleBatchClose = useCallback(async () => {
     if (selectedTabIds.size === 0) {
+      logWarn(`[SearchList] No tabs selected for batch close`);
       return;
     }
 
@@ -330,22 +342,39 @@ const SearchList: FC<SearchListProps> = (props) => {
       .filter((id) => !Number.isNaN(id));
 
     if (tabIds.length === 0) {
+      logWarn(`[SearchList] No valid tab IDs for batch close`);
       return;
     }
 
-    try {
-      await sendToBackground({
-        name: "close-tabs",
-        body: { tabIds },
-      });
-      message.success(
-        t("batchCloseSuccess", { count: tabIds.length })
-      );
+    logInfo(`[SearchList] Batch closing ${tabIds.length} tabs: ${tabIds.join(", ")}`);
+
+    const result = await safeSendToBackground({
+      name: "close-tabs",
+      body: { tabIds },
+      maxRetries: 2,
+    });
+
+    if (result.success && result.data) {
+      const { closedTabIds, failedTabIds } = result.data as {
+        closedTabIds: number[];
+        failedTabIds: number[];
+      };
+
+      logInfo(`[SearchList] Batch close completed: closed=${closedTabIds.length}, failed=${failedTabIds.length}`);
+
+      if (failedTabIds.length === 0) {
+        message.success(t("batchCloseSuccess", { count: closedTabIds.length }));
+      } else {
+        message.warning(
+          `已关闭 ${closedTabIds.length} 个标签页，${failedTabIds.length} 个关闭失败`
+        );
+      }
+
       setSelectedTabIds(new Set());
       setBatchCloseModalVisible(false);
-    } catch (error) {
+    } else {
+      logError(`[SearchList] Batch close failed:`, result.error);
       message.error(t("batchCloseFailed"));
-      console.error("Failed to close tabs:", error);
     }
   }, [selectedTabIds]);
 
